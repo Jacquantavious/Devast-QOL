@@ -1,5 +1,7 @@
 // ==UserScript==
 // @name         Devast.io QOL + Join/Leave Tracker (Team Chat + Coordinates + Day/Night Timer + Map Markers)
+// @updateURL    https://raw.githubusercontent.com/Jacquantavious/Devast-QOL/main/QOL-code.user.js
+// @downloadURL  https://raw.githubusercontent.com/Jacquantavious/Devast-QOL/main/QOL-code.user.js
 // @namespace    devast-all-in-one
 // @version      1.6
 // @description  Team chat, coordinates, day/night timer, map markers, and join/leave tracker. Optimized build.

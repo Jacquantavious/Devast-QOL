@@ -3,7 +3,7 @@
 // @updateURL    https://raw.githubusercontent.com/Jacquantavious/Devast-QOL/main/QOL-code.user.js
 // @downloadURL  https://raw.githubusercontent.com/Jacquantavious/Devast-QOL/main/QOL-code.user.js
 // @namespace    devast-all-in-one
-// @version      1.6
+// @version      1.0
 // @description  Team chat, coordinates, day/night timer, map markers, and join/leave tracker. Optimized build.
 // @match        *://devast.io/*
 // @match        *://*.devast.io/*

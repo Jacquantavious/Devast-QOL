@@ -3,8 +3,8 @@
 // @updateURL    https://raw.githubusercontent.com/Jacquantavious/Devast-QOL/main/QOL-code.user.js
 // @downloadURL  https://raw.githubusercontent.com/Jacquantavious/Devast-QOL/main/QOL-code.user.js
 // @namespace    devast-all-in-one
-// @version      1.1
-// @description  Team chat, coordinates, day/night timer, map markers, and join/leave tracker. Optimized build.
+// @version      1.2
+// @description  Team chat, coordinates, day/night timer, map markers, join/leave tracker, and team roster with servers [T]. Optimized build.
 // @match        *://devast.io/*
 // @match        *://*.devast.io/*
 // @run-at       document-start
@@ -50,6 +50,7 @@
   var MAP_CLEAR_SIZE = 60;
   var MAX_ENTRIES = 10;
   var TOGGLE_KEY = "KeyJ";
+  var ROSTER_KEY = "KeyT";
   var JOIN_COLOR = "#3fdc5a";
   var LEAVE_COLOR = "#ff4d4d";
 
@@ -72,6 +73,14 @@
   var jlEntries = [];
   var jlPlayers = {};
   var jlHidden = false;
+
+  // ---- server tracking (for team roster) ----
+  var myServer = "", lastOrigin = "";
+  var rosterToggle = null;
+  function serverName(origin) {
+    var h = String(origin).replace(/^wss?:\/\//i, "").split("/")[0].split(":")[0];
+    return /^\d+\.\d+/.test(h) ? h : h.split(".")[0];
+  }
 
   var myId = null, idVotes = {}, idLastSeen = 0, heldKeys = {}, moveUntil = 0;
   var MOVE_RE = /^(Key[WASD]|Arrow(Up|Down|Left|Right))$/;
@@ -364,6 +373,7 @@
               if (typeof og === "string" && og.charCodeAt(0) === 119 && og.charCodeAt(1) === 115 &&
                   !/ntfy\.sh/i.test(og) && !handledEv.has(self)) {
                 handledEv.add(self);
+                if (og !== lastOrigin) { lastOrigin = og; myServer = serverName(og); }
                 lastWs = Date.now();
                 if (!shown) syncVis();
                 if (typeof v === "string") {
@@ -702,6 +712,11 @@
       jlRebuild();
     }
 
+    if (e.code === ROSTER_KEY && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey &&
+        !isTyping(e.target) && !isTyping(doc.activeElement) && rosterToggle) {
+      rosterToggle();
+    }
+
     if (teamKey) { try { teamKey(e); } catch (err) {} }
   }, true);
 
@@ -713,9 +728,10 @@
     var teamCode = GM_getValue("teamCode", "");
     var nick = GM_getValue("nick", "") || "Player" + Math.floor(1000 + Math.random() * 9000);
     var teamOn = GM_getValue("teamOn", false);
-    var cid = Math.random().toString(36).slice(2);
+    var cid = GM_getValue("cid", "") || Math.random().toString(36).slice(2);
 
     GM_setValue("nick", nick);
+    GM_setValue("cid", cid);
 
     teamCodeBox = doc.createElement("div");
     teamCodeBox.style.cssText =
@@ -783,6 +799,93 @@
     var pollBusy = false;
     var pollFails = 0, pollWait = 0;
 
+    // ---- team roster (who is on the team + which server) ----
+    var roster = {}, rosterOn = false, announcedServer = "", historyLoaded = false;
+
+    var rosterBox = doc.createElement("div");
+    rosterBox.style.cssText =
+      "position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483647;" +
+      "font:14px monospace;color:#fff;background:rgba(0,0,0,0.6);padding:4px 10px;" +
+      "border-radius:4px;white-space:pre;pointer-events:none;display:none;";
+    doc.body.appendChild(rosterBox);
+
+    function ago(ms) {
+      var s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+      return pad(Math.floor(s / 60)) + ":" + pad(s % 60);
+    }
+
+    function rosterRebuild() {
+      if (!rosterOn) { setDisp(rosterBox, "none"); return; }
+      var ids = Object.keys(roster);
+      var lines = ["Team (" + (ids.length + 1) + ")  [T]",
+                   nick + " (you): " + (myServer || "?")];
+      ids.forEach(function (k) {
+        var r = roster[k];
+        lines.push(r.n + ": " + r.s + "  [" + ago(r.t) + "]");
+      });
+      setText(rosterBox, lines.join("\n"));
+      setDisp(rosterBox, "block");
+    }
+
+    rosterToggle = function () { rosterOn = !rosterOn; rosterRebuild(); };
+    setInterval(function () { if (rosterOn && !doc.hidden) rosterRebuild(); }, 1000);
+
+    function sendPresence(kind) {
+      var t = topic();
+      if (!t) return;
+      var body = JSON.stringify({ c: cid, n: nick, p: kind, s: myServer });
+      var url = "https://" + RELAY + "/" + t;
+      if (kind === "bye" && navigator.sendBeacon) {
+        try { if (navigator.sendBeacon(url, body)) return; } catch (e) {}
+      }
+      try {
+        GM_xmlhttpRequest({ method: "POST", url: url, headers: { "Content-Type": "text/plain" }, data: body, timeout: 8000 });
+      } catch (e) {}
+    }
+
+    function handlePresence(d, m) {
+      if (d.p === "bye") { delete roster[d.c]; rosterRebuild(); return; }
+      var ts = m && m.time ? m.time * 1000 : Date.now();
+      roster[d.c] = { n: String(d.n || "?").slice(0, 24), s: String(d.s || "?").slice(0, 32), t: ts };
+      if (d.p === "hi" && myServer && Date.now() - ts < 10000)
+        setTimeout(function () { sendPresence("up"); }, Math.random() * 1500);
+      rosterRebuild();
+    }
+
+    function loadPresenceHistory() {
+      var t = topic();
+      if (!t || historyLoaded) return;
+      historyLoaded = true;
+      GM_xmlhttpRequest({
+        method: "GET",
+        url: "https://" + RELAY + "/" + t + "/json?poll=1&since=12h",
+        timeout: 10000,
+        onload: function (r) {
+          if (r.status >= 400) { historyLoaded = false; return; }
+          (r.responseText || "").split("\n").forEach(function (ln) {
+            if (!ln.trim()) return;
+            var m, d;
+            try { m = JSON.parse(ln); d = JSON.parse(m.message); } catch (e) { return; }
+            if (m.event !== "message" || !d || !d.p || d.c === cid) return;
+            if (m.id) seen.add(m.id);
+            handlePresence(d, m);
+          });
+        },
+        onerror: function () { historyLoaded = false; },
+        ontimeout: function () { historyLoaded = false; }
+      });
+    }
+
+    // announce on connect / server change
+    setInterval(function () {
+      if (!topic() || !myServer || !ws || ws.readyState !== 1) return;
+      if (myServer !== announcedServer) {
+        sendPresence(announcedServer ? "up" : "hi");
+        announcedServer = myServer;
+      }
+    }, 2000);
+    W.addEventListener("beforeunload", function () { sendPresence("bye"); });
+
     function handleEvent(m) {
       if (!m || m.event !== "message") return;
       if (m.time && m.time > lastTime) lastTime = m.time;
@@ -794,6 +897,7 @@
       var d;
       try { d = JSON.parse(m.message); } catch (e) { return; }
       if (!d || d.c === cid) return;
+      if (d.p) { handlePresence(d, m); return; }
       addLine(String(d.n || "?").slice(0, 24), String(d.t || "").slice(0, MAX_LEN), false);
     }
 
@@ -819,6 +923,8 @@
       ws = sock;
       sock.onopen = function () {
         retry = 0;
+        announcedServer = "";
+        loadPresenceHistory();
         if (!announced) announced = true;
       };
       sock.onmessage = function (ev) {
@@ -979,6 +1085,13 @@
     function applyCode() {
       var c = codeRow.input.value.trim();
       var oldCode = teamCode;
+      if (c !== oldCode) {
+        sendPresence("bye");
+        roster = {};
+        announcedServer = "";
+        historyLoaded = false;
+        rosterRebuild();
+      }
       teamCode = c;
       GM_setValue("teamCode", teamCode);
       codeRow.input.value = teamCode;
@@ -1004,6 +1117,7 @@
         nick = n;
         GM_setValue("nick", nick);
         sys("Nickname set to " + nick + ".");
+        sendPresence("up");
       }
       nickRow.input.value = nick;
       nickRow.input.blur();
